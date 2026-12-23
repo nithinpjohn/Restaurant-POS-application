@@ -3,11 +3,15 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { useAudit } from "@/components/audit/audit-provider"
 import { useNotifications } from "@/components/notifications/notifications-provider"
+import { discountFor, type Coupon } from "@/lib/coupons"
 import { initialOrders } from "@/lib/data/orders"
-import { COURSE_NAMES, LATE_MIN, MAX_ALERT_AGE_MIN, minutesSince } from "@/lib/kitchen"
+import { COURSE_NAMES, courseOf, LATE_MIN, MAX_ALERT_AGE_MIN, minutesSince } from "@/lib/kitchen"
+import { fmt, parseMoney } from "@/lib/money"
 import { ROUTES } from "@/lib/routes"
 
 export type OrderLine = { name: string; quantity: number; price: string; notes?: string }
+/** A sent line that was reduced or removed (`to` is 0) and the kitchen hasn't acknowledged yet. */
+export type LineChange = { name: string; notes?: string; from: number; to: number }
 export type Order = {
   id: string
   table: string
@@ -24,6 +28,8 @@ export type Order = {
   lateAlerted?: boolean
   readyAt?: number
   paid?: boolean
+  changes?: LineChange[]
+  coupon?: Coupon
 }
 
 type Ctx = {
@@ -34,6 +40,8 @@ type Ctx = {
   nextOrderId: () => string
   setStatus: (id: string, status: string) => void
   fireCourse: (id: string, course: number) => void
+  reduceLine: (id: string, line: OrderLine, quantity: number) => void
+  ackChanges: (id: string) => void
 }
 
 const KEY = "kans-resto-orders"
@@ -116,7 +124,45 @@ export function OrdersProvider({ children }: { children: React.ReactNode }) {
     [log, notify],
   )
 
-  const value = useMemo(() => ({ orders, setOrders, ready, addOrder, nextOrderId, setStatus, fireCourse }), [orders, ready, addOrder, nextOrderId, setStatus, fireCourse])
+  const reduceLine = useCallback(
+    (id: string, line: OrderLine, quantity: number) => {
+      const same = (l: { name: string; notes?: string }) => l.name === line.name && l.notes === line.notes
+      const order = ref.current.find((o) => o.id === id)
+      const old = order?.details.find(same)
+      if (!order || !old || order.status !== "Preparing" || order.paid || quantity < 0 || quantity >= old.quantity) return
+      const details = order.details.flatMap((d) =>
+        d !== old ? [d] : quantity ? [{ ...d, quantity, price: fmt(Math.round((parseMoney(d.price) * quantity) / d.quantity)) }] : [],
+      )
+      if (!details.length) return // emptying an order is a void, not an edit
+      const gross = (ls: OrderLine[]) => ls.reduce((a, l) => a + parseMoney(l.price), 0)
+      const kept = gross(details)
+      // Without a coupon, scale: equals the line sum for placed orders and keeps the demo orders' totals proportional.
+      const total = fmt(order.coupon
+        ? Math.round(kept - discountFor(order.coupon, kept / 100) * 100)
+        : Math.round((parseMoney(order.total) * kept) / gross(order.details)))
+      const sent = order.fired.includes(courseOf(old.name))
+      const prior = order.changes?.find(same)
+      const changes = sent
+        ? [...(order.changes ?? []).filter((c) => !same(c)), { name: old.name, notes: old.notes, from: prior?.from ?? old.quantity, to: quantity }]
+        : order.changes
+      const next = { ...order, details, total, changes, items: order.items - (old.quantity - quantity) }
+      setOrders((prev) => prev.map((o) => (o.id === id ? next : o)))
+      const what = `${old.name} ${old.quantity} → ${quantity || "removed"}`
+      log({ category: "Order", action: `Order ${id} changed`, detail: `${what} · ${order.total} → ${total}`, flagged: sent })
+      if (sent) notify({ title: `${id} changed after sending`, description: what, type: "warning", href: ROUTES.kitchen })
+    },
+    [log, notify],
+  )
+
+  const ackChanges = useCallback(
+    (id: string) => {
+      setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, changes: undefined } : o)))
+      log({ category: "Order", action: `Order ${id} change acknowledged`, detail: "From kitchen display" })
+    },
+    [log],
+  )
+
+  const value = useMemo(() => ({ orders, setOrders, ready, addOrder, nextOrderId, setStatus, fireCourse, reduceLine, ackChanges }), [orders, ready, addOrder, nextOrderId, setStatus, fireCourse, reduceLine, ackChanges])
   return <OrdersContext.Provider value={value}>{children}</OrdersContext.Provider>
 }
 

@@ -322,6 +322,7 @@ export default function NewOrderPage() {
       createdAt: Date.now(),
       fired: fireAll ? courses : [Math.min(...courses)],
       allergies: guestAllergies.length ? guestAllergies : undefined,
+      coupon: coupon ?? undefined,
     }
     addOrder(newOrder)
     enqueue("order", newOrderNumber, newOrder)

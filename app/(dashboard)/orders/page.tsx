@@ -5,13 +5,13 @@ import Link from "next/link"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { IconSearch, IconPlus } from "@tabler/icons-react"
+import { IconSearch, IconPlus, IconMinus, IconTrash } from "@tabler/icons-react"
 import { useNotifications } from "@/components/notifications/notifications-provider"
 import { PosHeader } from "@/components/layout/pos-header"
 import { cn } from "@/lib/utils"
 import { delay } from "@/lib/mock"
 import { OrderMeta } from "@/components/orders/order-meta"
-import { useOrders } from "@/components/orders/orders-provider"
+import { useOrders, type Order, type OrderLine } from "@/components/orders/orders-provider"
 import { useSync } from "@/components/sync/sync-provider"
 import { useShift } from "@/components/shift/shift-provider"
 import { useApproval } from "@/components/auth/approval-provider"
@@ -20,7 +20,7 @@ import { DialogDescription, DialogFooter } from "@/components/ui/dialog"
 import { parseMoney, fmt } from "@/lib/money"
 import { useAudit } from "@/components/audit/audit-provider"
 import { Spinner } from "@/components/ui/spinner"
-import { initialOrders } from "@/lib/data/orders"
+import { courseOf } from "@/lib/kitchen"
 
 
 const tabs = ["Active", "Completed", "All"]
@@ -32,9 +32,10 @@ export default function OrdersPage() {
   const { pendingIds } = useSync()
   const { log } = useAudit()
   const [searchTerm, setSearchTerm] = useState("")
-  const [selectedOrder, setSelectedOrder] = useState<typeof initialOrders[0] | null>(null)
+  const [selectedId, setSelectedId] = useState("")
   const [isDetailsOpen, setIsDetailsOpen] = useState(false)
-  const { orders, setOrders } = useOrders()
+  const { orders, setOrders, reduceLine } = useOrders()
+  const selectedOrder = orders.find((o) => o.id === selectedId) // live, so edits show at once
   const [activeTab, setActiveTab] = useState("Active")
 
   const activeOrders = orders.filter((o) => ["Preparing", "Ready", "Served"].includes(o.status))
@@ -51,7 +52,6 @@ export default function OrdersPage() {
   const [updatingId, setUpdatingId] = useState<string | null>(null)
 
   // Void / refund (both need manager approval)
-  type Order = typeof initialOrders[0]
   const [action, setAction] = useState<{ kind: "void" | "refund"; order: Order } | null>(null)
   const [reason, setReason] = useState("")
   const [refundAmt, setRefundAmt] = useState("")
@@ -86,8 +86,13 @@ export default function OrdersPage() {
     setUpdatingId(null)
     log({ category: "Order", action: `Order ${orderId} marked ${newStatus}` })
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status: newStatus } : o)))
-    if (selectedOrder?.id === orderId) setSelectedOrder((prev) => prev ? { ...prev, status: newStatus } : null)
     toast({ title: `Order ${orderId} Updated`, description: `Status changed to ${newStatus}` })
+  }
+
+  // Food already sent to the kitchen needs a manager to take it off; held courses don't.
+  const changeLine = async (order: Order, line: OrderLine, quantity: number) => {
+    if (order.fired.includes(courseOf(line.name)) && !(await requestApproval({ perm: "order.void", reason: `Change ${line.name} on ${order.id}` }))) return
+    reduceLine(order.id, line, quantity)
   }
 
   const statusColor = (status: string) => {
@@ -167,10 +172,11 @@ export default function OrdersPage() {
                     </p>
                     <p className="text-xs text-muted-foreground">{order.items} items - {order.total}</p>
                     <OrderMeta order={order} />
+                    {!!order.changes?.length && <p className="mt-1 text-xs font-medium text-amber-700">Change waiting for the kitchen</p>}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Button variant="outline" size="sm" className="rounded-full text-xs h-8" onClick={() => { setSelectedOrder(order); setIsDetailsOpen(true) }}>
+                  <Button variant="outline" size="sm" className="rounded-full text-xs h-8" onClick={() => { setSelectedId(order.id); setIsDetailsOpen(true) }}>
                     View Details
                   </Button>
                   {["Preparing", "Ready", "Served"].includes(order.status) && (
@@ -180,7 +186,7 @@ export default function OrdersPage() {
                     <Button variant="outline" size="sm" className="rounded-full text-xs h-8" onClick={() => openAction("refund", order)}>Refund</Button>
                   )}
                   {order.status === "Preparing" && (
-                    <Button size="sm" className="rounded-full text-xs h-8" disabled={updatingId === order.id} onClick={() => updateOrderStatus(order.id, "Ready")}>{updatingId === order.id && <Spinner />}
+                    <Button size="sm" className="rounded-full text-xs h-8" disabled={updatingId === order.id || !!order.changes?.length} onClick={() => updateOrderStatus(order.id, "Ready")}>{updatingId === order.id && <Spinner />}
                       Mark as Ready
                     </Button>
                   )}
@@ -203,7 +209,7 @@ export default function OrdersPage() {
 
       {/* Order Details Dialog */}
       <Dialog open={isDetailsOpen} onOpenChange={setIsDetailsOpen}>
-        <DialogContent className="sm:max-w-[500px]">
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[500px]">
           <DialogHeader>
             <DialogTitle>Order Details - {selectedOrder?.id}</DialogTitle>
           </DialogHeader>
@@ -242,6 +248,16 @@ export default function OrdersPage() {
                       <div className="col-span-6 text-foreground">{item.name}</div>
                       <div className="col-span-2 text-center text-muted-foreground">{item.quantity}</div>
                       <div className="col-span-4 text-right text-foreground">{item.price}</div>
+                      {selectedOrder.status === "Preparing" && !selectedOrder.paid && (
+                        <div className="col-span-12 flex justify-end gap-1">
+                          {item.quantity > 1 && (
+                            <Button variant="outline" size="sm" className="h-7 rounded-full" aria-label={`One less ${item.name}`} onClick={() => changeLine(selectedOrder, item, item.quantity - 1)}><IconMinus className="h-3 w-3" /></Button>
+                          )}
+                          {selectedOrder.details.length > 1 && (
+                            <Button variant="outline" size="sm" className="h-7 rounded-full" aria-label={`Remove ${item.name}`} onClick={() => changeLine(selectedOrder, item, 0)}><IconTrash className="h-3 w-3" /></Button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -255,7 +271,7 @@ export default function OrdersPage() {
                   Close
                 </Button>
                 {selectedOrder.status === "Preparing" && (
-                  <Button className="flex-1 rounded-xl" onClick={() => { updateOrderStatus(selectedOrder.id, "Ready"); setIsDetailsOpen(false) }}>
+                  <Button className="flex-1 rounded-xl" disabled={!!selectedOrder.changes?.length} onClick={() => { updateOrderStatus(selectedOrder.id, "Ready"); setIsDetailsOpen(false) }}>
                     Mark as Ready
                   </Button>
                 )}

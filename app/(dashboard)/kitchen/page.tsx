@@ -13,7 +13,7 @@ import { COURSE_NAMES, courseOf, formatElapsed, minutesSince, urgency } from "@/
 import { delay } from "@/lib/mock"
 import { cn } from "@/lib/utils"
 
-function Ticket({ order, now, busy, onAction }: { order: Order; now: number | null; busy: boolean; onAction: () => void }) {
+function Ticket({ order, now, busy, onAction, onAck }: { order: Order; now: number | null; busy: boolean; onAction: () => void; onAck: () => void }) {
   const cooking = order.status === "Preparing"
   const level = now && cooking ? urgency(minutesSince(order.createdAt, now)) : "ok"
   const fired = order.details.filter((d) => order.fired.includes(courseOf(d.name)))
@@ -40,6 +40,19 @@ function Ticket({ order, now, busy, onAction }: { order: Order; now: number | nu
         </div>
       )}
 
+      {!!order.changes?.length && (
+        <div role="alert" className="mb-2 rounded-xl border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+          <p className="text-xs font-semibold uppercase tracking-wide">Order changed</p>
+          {order.changes.map((c) => (
+            <p key={`${c.name}|${c.notes}`}>
+              <s>{c.from}×</s> <span className="font-semibold">{c.to ? `${c.to}×` : "REMOVED"}</span> {c.name}
+              {c.notes && <span className="text-xs italic"> ({c.notes})</span>}
+            </p>
+          ))}
+          <Button size="sm" variant="outline" className="mt-2 w-full rounded-lg" onClick={onAck}>Got it</Button>
+        </div>
+      )}
+
       <div className="space-y-2">
         {courses.map((c) => (
           <div key={c}>
@@ -60,7 +73,7 @@ function Ticket({ order, now, busy, onAction }: { order: Order; now: number | nu
         </p>
       )}
 
-      <Button className="mt-3 h-10 w-full gap-1.5 rounded-xl" variant={cooking ? "default" : "outline"} disabled={busy} onClick={onAction}>
+      <Button className="mt-3 h-10 w-full gap-1.5 rounded-xl" variant={cooking ? "default" : "outline"} disabled={busy || (cooking && !!order.changes?.length)} onClick={onAction}>
         {busy ? <Spinner /> : cooking ? <IconCheck className="h-4 w-4" /> : <IconArrowBackUp className="h-4 w-4" />}
         {cooking ? "Ready" : "Recall to kitchen"}
       </Button>
@@ -69,7 +82,7 @@ function Ticket({ order, now, busy, onAction }: { order: Order; now: number | nu
 }
 
 export default function KitchenPage() {
-  const { orders, setStatus, ready } = useOrders()
+  const { orders, setStatus, ackChanges, ready } = useOrders()
   const now = useNow(1000)
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -109,7 +122,7 @@ export default function KitchenPage() {
             <div className="grid gap-4 md:grid-cols-2" aria-busy={busy}>
               {busy ? skeleton
                 : cooking.length === 0 ? <p className="col-span-full rounded-2xl border border-border bg-card p-12 text-center text-sm text-muted-foreground">No orders cooking. New orders appear here automatically.</p>
-                : cooking.map((o) => <Ticket key={o.id} order={o} now={now} busy={busyId === o.id} onAction={() => act(o)} />)}
+                : cooking.map((o) => <Ticket key={o.id} order={o} now={now} busy={busyId === o.id} onAction={() => act(o)} onAck={() => ackChanges(o.id)} />)}
             </div>
           </section>
           <section>
@@ -117,7 +130,7 @@ export default function KitchenPage() {
             <div className="grid gap-4" aria-busy={busy}>
               {busy ? skeleton.slice(0, 2)
                 : done.length === 0 ? <p className="rounded-2xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">Nothing waiting.</p>
-                : done.map((o) => <Ticket key={o.id} order={o} now={now} busy={busyId === o.id} onAction={() => act(o)} />)}
+                : done.map((o) => <Ticket key={o.id} order={o} now={now} busy={busyId === o.id} onAction={() => act(o)} onAck={() => ackChanges(o.id)} />)}
             </div>
           </section>
         </div>
